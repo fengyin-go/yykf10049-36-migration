@@ -2,6 +2,7 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import { migrationBrowser } from '@/api/migration-browser'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -48,7 +49,7 @@ export function createEntry(key: string, values: Record<string, string>): Action
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
-export function runAction(key: string, id: number, action: string): ActionResult {
+export async function runAction(key: string, id: number, action: string): Promise<ActionResult> {
   const meta = moduleMeta(key)
   const target = domainFor(key).actionTarget(action)
   if (!target) {
@@ -76,11 +77,28 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
-  return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
+
+  // 跨模块承接：标签打印的「标签确认」是旧版页面的迟到确认，
+  // 接入回网同步的数量迁移仲裁（按原批身份，绝不覆盖其它批次）。
+  let crossNote = ''
+  if (key === 'label' && action === '标签确认') {
+    try {
+      const cross = await migrationBrowser.onLabelActionCommitted(updated, action)
+      if (cross) crossNote = `；同步迁移回执：${cross.message}`
+    } catch (error) {
+      crossNote = `；同步迁移承接失败：${error instanceof Error ? error.message : '未知错误'}`
+    }
+  }
+
+  return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」${crossNote}` }
 }
 
 export function resetModule(key: string): PageResult {
   resetRows(key)
+  if (key === 'sync') {
+    // 重置回示例数据时一并清掉迁移台账，避免旧台账与新播种行错位。
+    migrationBrowser.resetLedger()
+  }
   return listEntries(key)
 }
 
